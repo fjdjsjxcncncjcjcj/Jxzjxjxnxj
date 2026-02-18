@@ -1,0 +1,185 @@
+--// Rayfield UI
+local Rayfield = loadstring(game:HttpGet(
+"https://raw.githubusercontent.com/shlexware/Rayfield/main/source"
+))()
+
+--// Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+--// Player / Camera
+local LP = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+--// ================= CONFIG =================
+local ENABLED = false
+local AIM_PART = "Head"
+local SMOOTHNESS = 0.18
+local TARGET_REFRESH = 0.25
+local FOV_SCALE = 0.35 -- % theo màn hình (0.25–0.45 hợp lý)
+
+--// ================= RAYCAST =================
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Blacklist
+rayParams.IgnoreWater = true
+
+local rayFilter = {}
+rayParams.FilterDescendantsInstances = rayFilter
+
+--// ================= STATE =================
+local currentTarget = nil
+local lastSearch = 0
+
+--// ================= UI =================
+local Window = Rayfield:CreateWindow({
+	Name = "Camera Aimbot",
+	LoadingTitle = "Final Optimized Build",
+	LoadingSubtitle = "Client Only",
+	ConfigurationSaving = { Enabled = false }
+})
+
+local Tab = Window:CreateTab("Aimbot", 4483362458)
+
+Tab:CreateToggle({
+	Name = "Enable Camera Aimbot",
+	CurrentValue = false,
+	Callback = function(v)
+		ENABLED = v
+		if not v then
+			currentTarget = nil -- reset khi tắt
+		end
+	end
+})
+
+Tab:CreateDropdown({
+	Name = "Aim Part",
+	Options = {"Head", "HumanoidRootPart"},
+	CurrentOption = "Head",
+	Callback = function(opt)
+		AIM_PART = opt
+	end
+})
+
+Tab:CreateSlider({
+	Name = "Smoothness",
+	Range = {0.1, 0.35},
+	Increment = 0.01,
+	CurrentValue = SMOOTHNESS,
+	Callback = function(v)
+		SMOOTHNESS = v
+	end
+})
+
+Tab:CreateSlider({
+	Name = "Target Refresh (sec)",
+	Range = {0.15, 0.6},
+	Increment = 0.05,
+	CurrentValue = TARGET_REFRESH,
+	Callback = function(v)
+		TARGET_REFRESH = v
+	end
+})
+
+Tab:CreateSlider({
+	Name = "FOV Scale (% Screen)",
+	Range = {0.2, 0.5},
+	Increment = 0.05,
+	CurrentValue = FOV_SCALE,
+	Callback = function(v)
+		FOV_SCALE = v
+	end
+})
+
+--// ================= LOGIC =================
+
+local function isAlive(plr)
+	local char = plr.Character
+	if not char then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum and hum.Health > 0
+end
+
+-- LOS an toàn: cho phép ray chạm chính target
+local function hasLOS(char)
+	local part = char:FindFirstChild(AIM_PART)
+	if not part then return false end
+
+	rayFilter[1] = LP.Character
+	rayFilter[2] = char
+
+	local origin = Camera.CFrame.Position
+	local dir = part.Position - origin
+	local result = Workspace:Raycast(origin, dir, rayParams)
+
+	if not result then return true end
+	return result.Instance:IsDescendantOf(char)
+end
+
+-- Tìm target gần tâm màn hình nhất
+local function findTarget()
+	if not Camera then return nil end
+
+	local viewport = Camera.ViewportSize
+	local screenCenter = Vector2.new(viewport.X / 2, viewport.Y / 2)
+	local maxFovPx = math.min(viewport.X, viewport.Y) * FOV_SCALE
+
+	local bestTarget = nil
+	local shortestDist = math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP and isAlive(plr) then
+
+			-- ignore teammate (nếu có team)
+			if plr.Team and LP.Team and plr.Team == LP.Team then
+				continue
+			end
+
+			local char = plr.Character
+			local part = char and char:FindFirstChild(AIM_PART)
+			if part and hasLOS(char) then
+				local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+				if onScreen then
+					local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+					if dist < shortestDist and dist <= maxFovPx then
+						shortestDist = dist
+						bestTarget = plr
+					end
+				end
+			end
+		end
+	end
+
+	return bestTarget
+end
+
+--// ================= MAIN LOOP =================
+RunService.RenderStepped:Connect(function(dt)
+	-- guard camera nil
+	if not Camera then
+		Camera = Workspace.CurrentCamera
+		return
+	end
+
+	if not ENABLED or not LP.Character then return end
+
+	-- refresh target theo chu kỳ
+	if tick() - lastSearch > TARGET_REFRESH then
+		currentTarget = findTarget()
+		lastSearch = tick()
+	end
+
+	-- aim camera (không raycast mỗi frame)
+	if currentTarget and currentTarget.Character then
+		local part = currentTarget.Character:FindFirstChild(AIM_PART)
+		if part then
+			local camCF = Camera.CFrame
+			local desired = CFrame.new(camCF.Position, part.Position)
+
+			Camera.CFrame = camCF:Lerp(
+				desired,
+				1 - math.exp(-dt / SMOOTHNESS)
+			)
+		end
+	end
+end)
